@@ -228,8 +228,8 @@ const Dashboard = () => {
                         stock.price_change_pct >= 0 ? 'text-green-600' : 'text-red-600'
                       }`}>
                         {stock.price_change_pct >= 0 ? 
-                          <ArrowUpRight className="w-4 h-4" /> : 
-                          <ArrowDownRight className="w-4 h-4" />
+                          <ArrowUp className="w-4 h-4" /> : 
+                          <ArrowDown className="w-4 h-4" />
                         }
                         <span className="font-semibold">
                           {stock.price_change_pct >= 0 ? '+' : ''}{stock.price_change_pct.toFixed(2)}%
