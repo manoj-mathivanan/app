@@ -38,7 +38,7 @@ const Navigation = () => {
               onClick={() => navigate('/dashboard')}
               className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white hover:bg-blue-700 rounded-lg transition-colors"
             >
-              <DashboardIcon className="w-4 h-4" />
+              <BarChart3 className="w-4 h-4" />
               <span>Dashboard</span>
             </button>
           </div>
