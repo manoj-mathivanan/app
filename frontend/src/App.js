@@ -1,18 +1,61 @@
 import React, { useState, useEffect } from "react";
 import "./App.css";
+import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { TrendingUp, TrendingDown, BarChart3, Activity, Clock, Search, Loader2 } from "lucide-react";
+import { TrendingUp, TrendingDown, BarChart3, Activity, Clock, Search, Loader2, Home, Dashboard as DashboardIcon } from "lucide-react";
+import Dashboard from "./components/Dashboard";
+import StockDetail from "./components/StockDetail";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
 
-function App() {
+const Navigation = () => {
+  const navigate = useNavigate();
+  
+  return (
+    <nav className="bg-white shadow-sm border-b border-blue-100">
+      <div className="max-w-7xl mx-auto px-4 py-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <div className="p-2 bg-blue-600 rounded-lg">
+              <BarChart3 className="w-8 h-8 text-white" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-gray-900">StockPulse India</h1>
+              <p className="text-gray-600">AI-Powered Stock Trend Predictions</p>
+            </div>
+          </div>
+          
+          <div className="flex items-center space-x-4">
+            <button
+              onClick={() => navigate('/')}
+              className="flex items-center space-x-2 px-4 py-2 text-gray-700 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+            >
+              <Home className="w-4 h-4" />
+              <span>Home</span>
+            </button>
+            <button
+              onClick={() => navigate('/dashboard')}
+              className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white hover:bg-blue-700 rounded-lg transition-colors"
+            >
+              <DashboardIcon className="w-4 h-4" />
+              <span>Dashboard</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </nav>
+  );
+};
+
+const StockPredictor = () => {
   const [stockSymbol, setStockSymbol] = useState("");
   const [prediction, setPrediction] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [supportedStocks, setSupportedStocks] = useState([]);
   const [history, setHistory] = useState([]);
+  const navigate = useNavigate();
 
   // Fetch supported stocks on component mount
   useEffect(() => {
@@ -99,26 +142,24 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-indigo-50">
-      {/* Header */}
-      <header className="bg-white shadow-sm border-b border-blue-100">
-        <div className="max-w-7xl mx-auto px-4 py-6">
-          <div className="flex items-center space-x-3">
-            <div className="p-2 bg-blue-600 rounded-lg">
-              <BarChart3 className="w-8 h-8 text-white" />
-            </div>
-            <div>
-              <h1 className="text-3xl font-bold text-gray-900">StockPulse India</h1>
-              <p className="text-gray-600">AI-Powered Stock Trend Predictions</p>
-            </div>
-          </div>
-        </div>
-      </header>
-
       <main className="max-w-7xl mx-auto px-4 py-8">
+        {/* Hero Section with Dashboard Link */}
+        <div className="text-center mb-12">
+          <h2 className="text-4xl font-bold text-gray-900 mb-4">Individual Stock Analysis</h2>
+          <p className="text-xl text-gray-600 mb-6">Get detailed AI-powered predictions for any Indian stock</p>
+          <button
+            onClick={() => navigate('/dashboard')}
+            className="inline-flex items-center space-x-2 px-6 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors text-lg font-semibold"
+          >
+            <DashboardIcon className="w-5 h-5" />
+            <span>View Full Market Dashboard</span>
+          </button>
+        </div>
+
         {/* Prediction Form */}
         <div className="bg-white rounded-2xl shadow-lg border border-blue-100 p-8 mb-8">
           <div className="text-center mb-8">
-            <h2 className="text-2xl font-semibold text-gray-900 mb-2">Get Stock Trend Prediction</h2>
+            <h3 className="text-2xl font-semibold text-gray-900 mb-2">Get Stock Trend Prediction</h3>
             <p className="text-gray-600">Enter an Indian stock symbol to get AI-powered trend analysis</p>
           </div>
 
@@ -191,7 +232,15 @@ function App() {
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
                   <span className="text-gray-600">Stock Symbol:</span>
-                  <span className="font-semibold text-lg">{prediction.stock_symbol}</span>
+                  <div className="flex items-center space-x-2">
+                    <span className="font-semibold text-lg">{prediction.stock_symbol}</span>
+                    <button
+                      onClick={() => navigate(`/stock/${prediction.stock_symbol}`)}
+                      className="px-2 py-1 bg-blue-100 text-blue-700 rounded text-xs hover:bg-blue-200 transition-colors"
+                    >
+                      View Details
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-between items-center">
@@ -335,17 +384,32 @@ function App() {
           </div>
         )}
       </main>
-
-      {/* Footer */}
-      <footer className="bg-white border-t border-blue-100 mt-16">
-        <div className="max-w-7xl mx-auto px-4 py-8">
-          <div className="text-center text-gray-600">
-            <p className="mb-2">StockPulse India - AI-Powered Stock Analysis</p>
-            <p className="text-sm">Disclaimer: This is for educational purposes only. Not financial advice.</p>
-          </div>
-        </div>
-      </footer>
     </div>
+  );
+};
+
+function App() {
+  return (
+    <BrowserRouter>
+      <div className="App">
+        <Navigation />
+        <Routes>
+          <Route path="/" element={<StockPredictor />} />
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/stock/:symbol" element={<StockDetail />} />
+        </Routes>
+        
+        {/* Footer */}
+        <footer className="bg-white border-t border-blue-100 mt-16">
+          <div className="max-w-7xl mx-auto px-4 py-8">
+            <div className="text-center text-gray-600">
+              <p className="mb-2">StockPulse India - AI-Powered Stock Analysis</p>
+              <p className="text-sm">Disclaimer: This is for educational purposes only. Not financial advice.</p>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </BrowserRouter>
   );
 }
 
