@@ -151,7 +151,7 @@ const StockPredictor = () => {
             onClick={() => navigate('/dashboard')}
             className="inline-flex items-center space-x-2 px-6 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors text-lg font-semibold"
           >
-            <DashboardIcon className="w-5 h-5" />
+            <BarChart3 className="w-5 h-5" />
             <span>View Full Market Dashboard</span>
           </button>
         </div>
