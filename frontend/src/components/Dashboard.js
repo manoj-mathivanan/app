@@ -7,8 +7,8 @@ import {
   Activity, 
   RefreshCw, 
   Search,
-  ArrowUpRight,
-  ArrowDownRight,
+  ArrowUp,
+  ArrowDown,
   Eye
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
