@@ -513,20 +513,142 @@ async def get_analysis_history(symbol: str, limit: int = 10):
 @api_router.get("/supported-stocks")
 async def get_supported_stocks():
     """Get list of popular Indian stocks that can be analyzed"""
-    popular_stocks = [
-        {"symbol": "RELIANCE", "name": "Reliance Industries"},
-        {"symbol": "TCS", "name": "Tata Consultancy Services"},
-        {"symbol": "INFY", "name": "Infosys"},
-        {"symbol": "HINDUNILVR", "name": "Hindustan Unilever"},
-        {"symbol": "ICICIBANK", "name": "ICICI Bank"},
-        {"symbol": "SBIN", "name": "State Bank of India"},
-        {"symbol": "BHARTIARTL", "name": "Bharti Airtel"},
-        {"symbol": "ITC", "name": "ITC Limited"},
-        {"symbol": "KOTAKBANK", "name": "Kotak Mahindra Bank"},
-        {"symbol": "LT", "name": "Larsen & Toubro"}
-    ]
-    
+    popular_stocks = get_nifty_250_stocks()
     return {"supported_stocks": popular_stocks}
+
+@api_router.get("/dashboard-stocks")
+async def get_dashboard_stocks(limit: int = 50):
+    """Get dashboard data for multiple stocks"""
+    try:
+        stocks = get_nifty_250_stocks()[:limit]
+        dashboard_data = []
+        
+        # Process stocks in batches to avoid overwhelming APIs
+        batch_size = 10
+        for i in range(0, len(stocks), batch_size):
+            batch = stocks[i:i + batch_size]
+            batch_tasks = []
+            
+            for stock in batch:
+                batch_tasks.append(get_dashboard_stock_data(stock["symbol"], stock["name"]))
+            
+            try:
+                batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
+                for result in batch_results:
+                    if isinstance(result, Exception):
+                        logging.warning(f"Error in batch processing: {str(result)}")
+                        continue
+                    if result:
+                        dashboard_data.append(result)
+            except Exception as e:
+                logging.error(f"Error processing batch: {str(e)}")
+                continue
+            
+            # Small delay between batches to be respectful to APIs
+            await asyncio.sleep(0.5)
+        
+        return {
+            "stocks": dashboard_data,
+            "total_count": len(dashboard_data)
+        }
+        
+    except Exception as e:
+        logging.error(f"Error fetching dashboard stocks: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+async def get_dashboard_stock_data(symbol: str, name: str) -> Optional[DashboardStockData]:
+    """Get dashboard data for a single stock"""
+    try:
+        # Get OHLC data
+        ohlc_data = await fetch_ohlc_data(symbol)
+        
+        # Get news data
+        news_data = await fetch_stock_news(symbol)
+        
+        # Generate or get AI prediction (simplified for dashboard)
+        ai_analysis = await analyze_with_ai(ohlc_data, news_data, symbol)
+        
+        # Calculate market cap (simplified)
+        market_cap = "N/A"  # Would need additional data for real market cap
+        
+        return DashboardStockData(
+            symbol=symbol,
+            name=name,
+            current_price=ohlc_data.get("current_price", 0),
+            price_change_pct=ohlc_data.get("price_change_pct", 0),
+            trend_score=ai_analysis.get("trend_score", 0),
+            confidence=ai_analysis.get("confidence", 0.5),
+            volume_ratio=ohlc_data.get("volume_ratio", 1.0),
+            high_52w=ohlc_data.get("high_52w", 0),
+            low_52w=ohlc_data.get("low_52w", 0),
+            market_cap=market_cap
+        )
+        
+    except Exception as e:
+        logging.error(f"Error fetching dashboard data for {symbol}: {str(e)}")
+        return None
+
+@api_router.get("/stock-history/{symbol}", response_model=StockHistoricalData)
+async def get_stock_historical_data(symbol: str, period: str = "3M"):
+    """Get comprehensive historical data for a stock including charts data"""
+    try:
+        # Get current data
+        stock_info = next((s for s in get_nifty_250_stocks() if s["symbol"] == symbol.upper()), 
+                         {"symbol": symbol.upper(), "name": symbol.upper()})
+        
+        current_data = await get_dashboard_stock_data(symbol, stock_info["name"])
+        if not current_data:
+            raise HTTPException(status_code=404, detail=f"Stock data not found for {symbol}")
+        
+        # Generate historical data
+        days_map = {"1W": 7, "1M": 30, "3M": 90, "6M": 180, "1Y": 365}
+        days = days_map.get(period, 90)
+        
+        historical_data = generate_historical_data(symbol, days)
+        
+        return StockHistoricalData(
+            symbol=symbol.upper(),
+            name=stock_info["name"],
+            current_data=current_data,
+            historical_data=historical_data,
+            period=period
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logging.error(f"Error fetching historical data for {symbol}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.post("/batch-predict")
+async def batch_predict_trends(request: BatchPredictionRequest):
+    """Predict trends for multiple stocks (for dashboard updates)"""
+    try:
+        results = []
+        limit = min(request.limit or 50, 50)  # Cap at 50 stocks
+        
+        for symbol in request.stock_symbols[:limit]:
+            try:
+                # Get basic prediction data
+                stock_info = next((s for s in get_nifty_250_stocks() if s["symbol"] == symbol.upper()), 
+                                {"symbol": symbol.upper(), "name": symbol.upper()})
+                
+                dashboard_data = await get_dashboard_stock_data(symbol, stock_info["name"])
+                if dashboard_data:
+                    results.append(dashboard_data)
+                    
+            except Exception as e:
+                logging.warning(f"Error predicting for {symbol}: {str(e)}")
+                continue
+        
+        return {
+            "predictions": results,
+            "total_processed": len(results)
+        }
+        
+    except Exception as e:
+        logging.error(f"Error in batch prediction: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # Include the router in the main app
 app.include_router(api_router)
