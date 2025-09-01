@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import "./App.css";
 import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { TrendingUp, TrendingDown, BarChart3, Activity, Clock, Search, Loader2, Home, Dashboard as DashboardIcon } from "lucide-react";
+import { TrendingUp, TrendingDown, BarChart3, Activity, Clock, Search, Loader2, Home } from "lucide-react";
 import Dashboard from "./components/Dashboard";
 import StockDetail from "./components/StockDetail";
 
