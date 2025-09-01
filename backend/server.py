@@ -39,6 +39,10 @@ EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
 class StockPredictionRequest(BaseModel):
     stock_symbol: str
 
+class BatchPredictionRequest(BaseModel):
+    stock_symbols: List[str]
+    limit: Optional[int] = 50
+
 class StockPredictionResponse(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     stock_symbol: str
@@ -48,6 +52,34 @@ class StockPredictionResponse(BaseModel):
     ohlc_data: Dict[str, Any]
     news_sentiment: Dict[str, Any]
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class DashboardStockData(BaseModel):
+    symbol: str
+    name: str
+    current_price: float
+    price_change_pct: float
+    trend_score: int
+    confidence: float
+    volume_ratio: float
+    high_52w: float
+    low_52w: float
+    market_cap: Optional[str] = None
+    last_updated: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class HistoricalDataPoint(BaseModel):
+    date: str
+    price: float
+    trend_score: int
+    confidence: float
+    volume: float
+    news_count: int
+
+class StockHistoricalData(BaseModel):
+    symbol: str
+    name: str
+    current_data: DashboardStockData
+    historical_data: List[HistoricalDataPoint]
+    period: str = "3M"
 
 class AnalysisHistory(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
