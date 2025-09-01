@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,10 +6,15 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime
-
+from datetime import datetime, timezone
+import yfinance as yf
+import requests
+import asyncio
+from bs4 import BeautifulSoup
+from emergentintegrations.llm.chat import LlmChat, UserMessage
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -25,32 +30,323 @@ app = FastAPI()
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Initialize LLM Chat
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
 
 # Define Models
-class StatusCheck(BaseModel):
+class StockPredictionRequest(BaseModel):
+    stock_symbol: str
+
+class StockPredictionResponse(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    stock_symbol: str
+    trend_score: int  # -5 to +5
+    confidence: float  # 0 to 1
+    analysis_summary: str
+    ohlc_data: Dict[str, Any]
+    news_sentiment: Dict[str, Any]
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class AnalysisHistory(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    stock_symbol: str
+    predictions: List[Dict[str, Any]]
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-# Add your routes to the router instead of directly to app
+# Helper functions
+def get_nse_symbol(symbol: str) -> str:
+    """Convert symbol to NSE format"""
+    if not symbol.endswith('.NS'):
+        return f"{symbol.upper()}.NS"
+    return symbol.upper()
+
+async def fetch_ohlc_data(symbol: str, period: str = "3mo") -> Dict[str, Any]:
+    """Fetch OHLC data for Indian stocks"""
+    try:
+        nse_symbol = get_nse_symbol(symbol)
+        ticker = yf.Ticker(nse_symbol)
+        
+        # Get historical data
+        hist = ticker.history(period=period)
+        
+        if hist.empty:
+            raise ValueError(f"No data found for symbol {nse_symbol}")
+        
+        # Get recent data (last 10 days)
+        recent_data = hist.tail(10)
+        
+        # Calculate technical indicators
+        current_price = float(hist['Close'].iloc[-1])
+        previous_price = float(hist['Close'].iloc[-2])
+        price_change = current_price - previous_price
+        price_change_pct = (price_change / previous_price) * 100
+        
+        # Simple moving averages
+        sma_5 = hist['Close'].rolling(window=5).mean().iloc[-1]
+        sma_20 = hist['Close'].rolling(window=20).mean().iloc[-1]
+        
+        # Volume analysis
+        avg_volume = hist['Volume'].rolling(window=20).mean().iloc[-1]
+        current_volume = hist['Volume'].iloc[-1]
+        volume_ratio = current_volume / avg_volume if avg_volume > 0 else 1
+        
+        return {
+            "symbol": nse_symbol,
+            "current_price": current_price,
+            "price_change": price_change,
+            "price_change_pct": price_change_pct,
+            "sma_5": float(sma_5),
+            "sma_20": float(sma_20),
+            "volume_ratio": float(volume_ratio),
+            "high_52w": float(hist['High'].max()),
+            "low_52w": float(hist['Low'].min()),
+            "recent_data": recent_data.to_dict('records')[-5:]  # Last 5 days
+        }
+    except Exception as e:
+        logging.error(f"Error fetching OHLC data for {symbol}: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Could not fetch data for {symbol}")
+
+async def fetch_stock_news(symbol: str) -> Dict[str, Any]:
+    """Fetch recent news about the stock"""
+    try:
+        # Economic Times RSS feed for stocks
+        news_sources = [
+            f"https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms",
+            "https://www.moneycontrol.com/rss/marketedge.xml",
+            "https://feeds.feedburner.com/ndtvprofit-latest"
+        ]
+        
+        news_articles = []
+        
+        for source in news_sources[:2]:  # Limit to 2 sources for MVP
+            try:
+                response = requests.get(source, timeout=10)
+                if response.status_code == 200:
+                    soup = BeautifulSoup(response.content, 'xml')
+                    items = soup.find_all('item')[:5]  # Get first 5 items
+                    
+                    for item in items:
+                        title = item.find('title')
+                        description = item.find('description')
+                        pub_date = item.find('pubDate')
+                        
+                        if title and description:
+                            article = {
+                                "title": title.text.strip(),
+                                "description": description.text.strip()[:500],  # Limit length
+                                "published": pub_date.text.strip() if pub_date else "",
+                                "source": source
+                            }
+                            
+                            # Filter for relevant articles (containing stock symbol or company keywords)
+                            if symbol.upper() in article["title"].upper() or symbol.upper() in article["description"].upper():
+                                news_articles.append(article)
+                            
+            except Exception as e:
+                logging.warning(f"Could not fetch from {source}: {str(e)}")
+                continue
+        
+        # If no specific articles found, get general market news
+        if not news_articles:
+            try:
+                response = requests.get(news_sources[0], timeout=10)
+                soup = BeautifulSoup(response.content, 'xml')
+                items = soup.find_all('item')[:3]
+                
+                for item in items:
+                    title = item.find('title')
+                    description = item.find('description')
+                    
+                    if title and description:
+                        news_articles.append({
+                            "title": title.text.strip(),
+                            "description": description.text.strip()[:500],
+                            "published": "",
+                            "source": "general_market"
+                        })
+            except:
+                pass
+        
+        return {
+            "articles_count": len(news_articles),
+            "articles": news_articles[:5]  # Limit to 5 articles
+        }
+        
+    except Exception as e:
+        logging.error(f"Error fetching news for {symbol}: {str(e)}")
+        return {"articles_count": 0, "articles": []}
+
+async def analyze_with_ai(ohlc_data: Dict, news_data: Dict, symbol: str) -> Dict[str, Any]:
+    """Use AI to analyze the data and predict trend"""
+    try:
+        # Prepare the analysis prompt
+        analysis_prompt = f"""
+        You are an expert stock market analyst specializing in Indian stocks. Analyze the following data for {symbol} and provide a trend prediction.
+
+        OHLC DATA:
+        - Current Price: ₹{ohlc_data.get('current_price', 0):.2f}
+        - Price Change: {ohlc_data.get('price_change_pct', 0):.2f}%
+        - 5-day SMA: ₹{ohlc_data.get('sma_5', 0):.2f}
+        - 20-day SMA: ₹{ohlc_data.get('sma_20', 0):.2f}
+        - Volume Ratio: {ohlc_data.get('volume_ratio', 1):.2f}
+        - 52-week High: ₹{ohlc_data.get('high_52w', 0):.2f}
+        - 52-week Low: ₹{ohlc_data.get('low_52w', 0):.2f}
+
+        NEWS SENTIMENT:
+        Recent news articles ({news_data.get('articles_count', 0)} found):
+        """
+        
+        for article in news_data.get('articles', [])[:3]:
+            analysis_prompt += f"\n- {article.get('title', '')}: {article.get('description', '')[:200]}..."
+        
+        analysis_prompt += """
+
+        Based on this technical and fundamental analysis, provide:
+        1. TREND_SCORE: A number from -5 to +5 where:
+           -5 = Strong bearish trend (high confidence sell)
+           -3 = Moderate bearish trend  
+           -1 = Weak bearish trend
+           0 = Neutral/uncertain
+           +1 = Weak bullish trend
+           +3 = Moderate bullish trend
+           +5 = Strong bullish trend (high confidence buy)
+
+        2. CONFIDENCE: A decimal from 0.0 to 1.0 indicating your confidence in the prediction
+
+        3. ANALYSIS_SUMMARY: A brief 2-3 sentence explanation of your reasoning
+
+        Respond in JSON format:
+        {
+            "trend_score": <number>,
+            "confidence": <decimal>,
+            "analysis_summary": "<text>"
+        }
+        """
+        
+        # Initialize LLM chat
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"stock_analysis_{symbol}_{datetime.now().timestamp()}",
+            system_message="You are an expert Indian stock market analyst. Provide accurate, data-driven analysis."
+        ).with_model("openai", "gpt-4o-mini")
+        
+        # Send message and get response
+        user_message = UserMessage(text=analysis_prompt)
+        response = await chat.send_message(user_message)
+        
+        # Parse the JSON response
+        try:
+            result = json.loads(response)
+            
+            # Validate the response
+            trend_score = int(result.get('trend_score', 0))
+            confidence = float(result.get('confidence', 0.5))
+            analysis_summary = result.get('analysis_summary', 'Analysis completed')
+            
+            # Ensure values are within expected ranges
+            trend_score = max(-5, min(5, trend_score))
+            confidence = max(0.0, min(1.0, confidence))
+            
+            return {
+                "trend_score": trend_score,
+                "confidence": confidence,
+                "analysis_summary": analysis_summary
+            }
+            
+        except json.JSONDecodeError:
+            # Fallback: try to extract values from text response
+            logging.warning(f"Could not parse JSON response: {response}")
+            return {
+                "trend_score": 0,
+                "confidence": 0.5,
+                "analysis_summary": f"Technical analysis completed for {symbol}. AI response: {response[:200]}..."
+            }
+            
+    except Exception as e:
+        logging.error(f"Error in AI analysis: {str(e)}")
+        return {
+            "trend_score": 0,
+            "confidence": 0.3,
+            "analysis_summary": f"Analysis completed with limited data. Error: {str(e)[:100]}"
+        }
+
+# API Routes
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Stock Trend Prediction API - Ready!"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
+@api_router.post("/predict-trend", response_model=StockPredictionResponse)
+async def predict_stock_trend(request: StockPredictionRequest):
+    """Predict stock trend based on OHLC data and news analysis"""
+    try:
+        symbol = request.stock_symbol.upper()
+        
+        # Fetch OHLC data and news concurrently
+        ohlc_data, news_data = await asyncio.gather(
+            fetch_ohlc_data(symbol),
+            fetch_stock_news(symbol)
+        )
+        
+        # Analyze with AI
+        ai_analysis = await analyze_with_ai(ohlc_data, news_data, symbol)
+        
+        # Create prediction response
+        prediction = StockPredictionResponse(
+            stock_symbol=symbol,
+            trend_score=ai_analysis["trend_score"],
+            confidence=ai_analysis["confidence"],
+            analysis_summary=ai_analysis["analysis_summary"],
+            ohlc_data=ohlc_data,
+            news_sentiment=news_data
+        )
+        
+        # Store in database for history
+        prediction_dict = prediction.dict()
+        prediction_dict['timestamp'] = prediction_dict['timestamp'].isoformat()
+        await db.stock_predictions.insert_one(prediction_dict)
+        
+        return prediction
+        
+    except Exception as e:
+        logging.error(f"Error predicting trend for {request.stock_symbol}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+@api_router.get("/analysis-history/{symbol}")
+async def get_analysis_history(symbol: str, limit: int = 10):
+    """Get historical predictions for a stock"""
+    try:
+        predictions = await db.stock_predictions.find(
+            {"stock_symbol": symbol.upper()},
+            {"_id": 0}
+        ).sort("timestamp", -1).limit(limit).to_list(limit)
+        
+        return {
+            "symbol": symbol.upper(),
+            "predictions": predictions,
+            "count": len(predictions)
+        }
+        
+    except Exception as e:
+        logging.error(f"Error fetching history for {symbol}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/supported-stocks")
+async def get_supported_stocks():
+    """Get list of popular Indian stocks that can be analyzed"""
+    popular_stocks = [
+        {"symbol": "RELIANCE", "name": "Reliance Industries"},
+        {"symbol": "TCS", "name": "Tata Consultancy Services"},
+        {"symbol": "INFY", "name": "Infosys"},
+        {"symbol": "HINDUNILVR", "name": "Hindustan Unilever"},
+        {"symbol": "ICICIBANK", "name": "ICICI Bank"},
+        {"symbol": "SBIN", "name": "State Bank of India"},
+        {"symbol": "BHARTIARTL", "name": "Bharti Airtel"},
+        {"symbol": "ITC", "name": "ITC Limited"},
+        {"symbol": "KOTAKBANK", "name": "Kotak Mahindra Bank"},
+        {"symbol": "LT", "name": "Larsen & Toubro"}
+    ]
+    
+    return {"supported_stocks": popular_stocks}
 
 # Include the router in the main app
 app.include_router(api_router)
